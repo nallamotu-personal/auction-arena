@@ -3,6 +3,7 @@
 import { getAuction } from './data/index.js';
 import { WarHost, FORMATS } from './war.js';
 import { steadyInterval } from './timer.js';
+import { rating } from './model.js';
 import { byId, nextBid, canBuy, initialTeams, buildQueue, buildValuations, aiDecide, anyAiInterest, acceleratedQueue, teamsDone, rng, rtmEligible, aiRtmMatch, aiRtmRaise } from './engine.js';
 
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -16,6 +17,22 @@ export async function sha(text) {
 
 export const DEFAULT_SETTINGS = { timer: 10, length: 'standard', public: true, multiSeat: false, pause: 'host' };
 const RTM_WINDOW = 9000;
+
+// The real squads each franchise took into that IPL season: players kept before the auction plus the
+// players it actually bought there. Used for card battles that don't need an auction first.
+export function realTeams(A) {
+  const teams = {};
+  for (const t of A.teams) {
+    const squad = (A.retained[t.id] || []).map((p) => ({ name: p.name, country: p.country, role: p.role, price: p.price ?? null, overseas: !!p.overseas, capped: p.capped ?? null, bought: false }));
+    for (const p of A.pool) {
+      const s = A.realSold[p.id];
+      if (s && s[0] === t.id) squad.push({ name: p.name, country: p.country, role: p.role, price: s[1], overseas: !!p.overseas, capped: p.capped ?? null, bought: true });
+    }
+    for (const p of squad) p.rating = Math.round(rating({ ...p, base: Math.max(A.minBase, Math.min(200, p.price || A.minBase)) }, A));
+    teams[t.id] = { purse: 0, rtm: 0, squad };
+  }
+  return teams;
+}
 
 export class Room {
   constructor(store, code) {
@@ -39,6 +56,44 @@ export class Room {
     await room._enter(playerName);
     await room._syncLobbyListing();
     return room;
+  }
+
+  // A card-battle room with no auction: every franchise's real squad from that season (retained
+  // players plus everyone it actually bought) becomes its deck. Players pick their favourite team.
+  static async createCards(store, { roomName, playerName, password, auction, multiSeat }) {
+    const room = await Room.create(store, { roomName, playerName, password, auction, settings: { ...DEFAULT_SETTINGS, public: !password, multiSeat: !!multiSeat } });
+    const A = getAuction(auction);
+    await store.set(room.base + '/live/teams', realSquads(A));
+    const seats = Object.fromEntries(A.teams.map((t) => [t.id, { on: false, uid: null, name: null }]));
+    await store.set(room.base + '/war', { status: 'lobby', format: 'standard', seats, by: store.uid, at: store.now(), cards: true });
+    await store.update(room.base + '/meta', { status: 'done', mode: 'cards' });
+    await room._syncLobbyListing();
+    return room;
+  }
+
+  // A card table: no auction, every franchise plays with its real squad from the chosen season.
+  static async createCards(store, { playerName, password, auction }) {
+    let code = makeCode();
+    while (await store.get('rooms/' + code + '/meta')) code = makeCode();
+    const meta = {
+      name: (playerName || 'Player') + "'s card table", created: store.now(), hostUid: store.uid, status: 'done', mode: 'cards',
+      locked: true, pw: password ? await sha(password) : null, settings: { ...DEFAULT_SETTINGS, public: false, multiSeat: store.kind === 'local' && !store.shared },
+      seed: Math.floor(Math.random() * 1e9), auction: auction || '2026',
+    };
+    await store.set('rooms/' + code + '/meta', meta);
+    await store.set('rooms/' + code + '/live/teams', realTeams(getAuction(meta.auction)));
+    const room = new Room(store, code);
+    await room._enter(playerName);
+    await room.createWar({ cards: true });
+    return room;
+  }
+  get isCards() { return this.view.meta?.mode === 'cards'; }
+  // Host switches the season on a card table: new real squads, everyone picks a team again.
+  async setCardsYear(id) {
+    if (this.view.war && this.view.war.status !== 'lobby') return;
+    await this.s.update(this.base + '/meta', { auction: id });
+    await this.s.set(this.base + '/live/teams', realTeams(getAuction(id)));
+    await this.createWar({ cards: true, force: true });
   }
 
   static async join(store, code, playerName, password) {
@@ -139,9 +194,10 @@ export class Room {
   async _syncLobbyListing() {
     const m = this.view.meta || (await this.s.get(this.base + '/meta'));
     if (!m) return;
-    if (m.status === 'lobby' && !m.locked) {
+    const listed = m.status === 'lobby' || (m.mode === 'cards' && (this.view.war?.status || 'lobby') === 'lobby');
+    if (listed && !m.locked) {
       const players = Object.values((await this.s.get(this.base + '/players')) || {}).filter((p) => p.online).length;
-      await this.s.set('lobby/' + this.code, { name: m.name, players, at: this.s.now(), auction: m.auction, timer: m.settings.timer, length: m.settings.length });
+      await this.s.set('lobby/' + this.code, { name: m.name, players, at: this.s.now(), auction: m.auction, timer: m.settings.timer, length: m.settings.length, mode: m.mode || 'auction' });
     } else await this.s.remove('lobby/' + this.code);
   }
 
@@ -186,14 +242,15 @@ export class Room {
 
   // ---------- host machinery ----------
   async _checkHost() {
-    const m = this.view.meta; if (!m || m.status === 'done') return;
-    if (m.status === 'lobby' && m.hostUid === this.s.uid) {
+    const m = this.view.meta; if (!m || (m.status === 'done' && !this.view.war)) return;
+    const listed = m.status === 'lobby' || (m.mode === 'cards' && this.view.war?.status === 'lobby');
+    if (listed && m.hostUid === this.s.uid) {
       if (!this.lastListing || this.s.now() - this.lastListing > 15000) { this.lastListing = this.s.now(); this._syncLobbyListing(); }
       return;
     }
     if (m.hostUid === this.s.uid) return;
     const hostAlive = this._online(m.hostUid) && this.beat && this.s.now() - this.beat < 8000;
-    if (hostAlive || (m.status === 'lobby' && this._online(m.hostUid))) return;
+    if (hostAlive || (listed && this._online(m.hostUid))) return;
     // Earliest online player takes over the gavel.
     const next = Object.entries(this.view.players).filter(([uid, p]) => p.online && uid !== m.hostUid).sort((a, b) => a[1].joined - b[1].joined)[0];
     if (!next || next[0] !== this.s.uid) return;
@@ -422,8 +479,24 @@ export class Room {
 }
 
 // ---------- Squad Wars (card battle after the auction) ----------
-Room.prototype.createWar = async function () {
+// Real squads for a season: retained players plus everyone the team actually bought at that auction.
+export function realSquads(A) {
+  const teams = initialTeams(A);
+  for (const p of A.pool) { const r = A.realSold[p.id]; if (r && teams[r[0]]) teams[r[0]].squad.push({ name: p.name, country: p.country, role: p.role, price: r[1], overseas: !!p.overseas, capped: p.capped, bought: true }); }
+  return teams;
+}
+Room.prototype.createWar = async function (opt = {}) {
   const A = this.A; const seats = {};
+  if (opt.cards) {
+    // Card tables start with every seat empty; players take the team they want, the host can add AI teams.
+    const mine = this.view.war ? Object.entries(this.view.war.seats || {}).filter(([t, v]) => v.uid && A.teams.some((x) => x.id === t)) : [];
+    for (const t of A.teams) seats[t.id] = { on: false, uid: null, name: null };
+    for (const [t, v] of mine) seats[t] = { on: true, uid: v.uid, name: v.name };
+    const fresh = { status: 'lobby', format: (this.view.war && this.view.war.format) || 'standard', seats, by: this.s.uid, at: this.s.now() };
+    if (opt.force) await this.s.set(this.base + '/war', fresh);
+    else await this.s.txn(this.base + '/war', (cur) => (cur && cur.status !== 'over' ? undefined : fresh));
+    return;
+  }
   const humans = this.humanTeams();
   for (const t of A.teams) { const uid = humans.has(t.id) ? this.view.claims[t.id] : null; seats[t.id] = { on: !!uid, uid: uid || null, name: uid ? this.view.players[uid]?.name || 'Player' : null }; }
   if (Object.values(seats).filter((x) => x.on).length < 2) {

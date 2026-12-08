@@ -149,13 +149,23 @@ export function aiPlayCard(remaining, cardsByName, chooser, roundsLeftInCat) {
 // ---------- The host runs the war: deals rounds, plays the AI seats, judges and scores ----------
 export class WarHost {
   constructor(room) { this.room = room; this.s = room.s; this.base = room.base + '/war'; this.timer = null; }
-  start() { if (!this.timer) this.timer = steadyInterval(() => { if (!this.room.isHost) return this.stop(); try { this.tick(); } catch (e) { console.error('war tick', e); } }, 300); }
+  // tick() itself refuses to overlap (see busy below), so a slow database write never lets a round
+  // advance twice or a card be played twice.
+  start() {
+    if (this.timer) return;
+    this.timer = steadyInterval(() => {
+      if (!this.room.isHost) return this.stop();
+      this.tick().catch((e) => { this.busy = false; console.error('war tick', e); });
+    }, 300);
+  }
   stop() { this.timer?.(); this.timer = null; }
   get w() { return this.room.view.war; }
   cardsFor(team) {
     const teams = normTeams(JSON.parse(JSON.stringify(this.room.view.teams || {})));
     const squad = teams[team]?.squad || [];
-    const cards = {}; for (const p of squad) cards[p.name] = makeCard(p, this.room.A);
+    const A = this.room.A; this.cache ||= new Map();
+    const cards = {};
+    for (const p of squad) { const k = A.id + '|' + p.name + '|' + p.role; let c = this.cache.get(k); if (!c) { c = makeCard(p, A); this.cache.set(k, c); } cards[p.name] = c; }
     return cards;
   }
   rounds(fmt) { const r = []; for (const c of CATS) for (let i = 0; i < fmt[c.id]; i++) r.push(c.id); return r; }

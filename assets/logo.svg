@@ -1,0 +1,32 @@
+<svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Auction Arena">
+  <defs>
+    <radialGradient id="aabg" cx="50%" cy="38%" r="75%"><stop offset="0" stop-color="#3A1677"/><stop offset=".55" stop-color="#16124A"/><stop offset="1" stop-color="#070A24"/></radialGradient>
+    <linearGradient id="aaring" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF2E93"/><stop offset=".28" stop-color="#FF8A00"/><stop offset=".5" stop-color="#FFD23F"/><stop offset=".74" stop-color="#2EE6D6"/><stop offset="1" stop-color="#7B61FF"/></linearGradient>
+    <linearGradient id="aabat" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFB547"/><stop offset=".45" stop-color="#FFE9A8"/><stop offset="1" stop-color="#E88A1A"/></linearGradient>
+    <linearGradient id="aagrip" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7B61FF"/><stop offset="1" stop-color="#2EE6D6"/></linearGradient>
+    <linearGradient id="aagav" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF5FB0"/><stop offset=".55" stop-color="#FF2E93"/><stop offset="1" stop-color="#FF8A00"/></linearGradient>
+    <radialGradient id="aaball" cx="38%" cy="35%" r="70%"><stop offset="0" stop-color="#FF8DA6"/><stop offset=".45" stop-color="#F0164F"/><stop offset="1" stop-color="#8A0628"/></radialGradient>
+    <filter id="aaglow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="aasoft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="16"/></filter>
+    <g id="aab"><rect x="-9" y="0" width="18" height="84" rx="9" fill="url(#aagrip)"/><rect x="-28" y="74" width="56" height="214" rx="24" fill="url(#aabat)"/><rect x="-20" y="96" width="10" height="176" rx="5" fill="#FFF6D8" opacity=".55"/></g>
+  </defs>
+  <rect x="12" y="12" width="488" height="488" rx="118" fill="url(#aabg)"/>
+  <circle cx="256" cy="266" r="176" fill="url(#aaring)" opacity=".16" filter="url(#aasoft)"/>
+  <circle cx="256" cy="262" r="196" fill="none" stroke="url(#aaring)" stroke-width="12" filter="url(#aaglow)"/>
+  <rect x="12" y="12" width="488" height="488" rx="118" fill="none" stroke="url(#aaring)" stroke-width="6" opacity=".85"/>
+  <use href="#aab" transform="translate(256 120) rotate(22)"/>
+  <use href="#aab" transform="translate(256 120) rotate(-22)"/>
+  <g filter="url(#aaglow)">
+    <rect x="150" y="300" width="212" height="18" rx="9" fill="#B9773A"/>
+    <rect x="316" y="268" width="84" height="82" rx="20" fill="url(#aagav)"/>
+    <rect x="306" y="276" width="14" height="66" rx="6" fill="#FFD23F"/><rect x="396" y="276" width="14" height="66" rx="6" fill="#FFD23F"/>
+    <rect x="328" y="278" width="58" height="12" rx="6" fill="#FFFFFF" opacity=".45"/>
+  </g>
+  <g filter="url(#aaglow)">
+    <circle cx="256" cy="96" r="40" fill="url(#aaball)"/>
+    <path d="M232 70c14 16 14 36 0 54M280 70c-14 16-14 36 0 54" fill="none" stroke="#FFF2F5" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 7"/>
+  </g>
+  <path d="M118 176l8 18 18 8-18 8-8 18-8-18-18-8 18-8z" fill="#2EE6D6" filter="url(#aaglow)"/>
+  <path d="M402 160l6 13 13 6-13 6-6 13-6-13-13-6 13-6z" fill="#FFD23F" filter="url(#aaglow)"/>
+  <path d="M396 418l5 11 11 5-11 5-5 11-5-11-11-5 11-5z" fill="#FF5FB0"/>
+</svg>
