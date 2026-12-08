@@ -28,7 +28,7 @@ Tip: open `http://localhost:8080/?tabs=1` in two browser windows to try online r
 
 The config values are not secret. Firebase web configs are meant to sit in the browser, and the security rules protect the data.
 
-**Free plan limits:** 100 people connected at the same time across all rooms. AI teams don't use connections, so that's roughly 10 full rooms of 10 friends, or about 25 rooms of 4 friends plus AI. If the database is ever full, new players get rejected until someone leaves.
+**Free plan limits and the waiting room:** Firebase's free plan allows 100 simultaneous connections. Only players inside an online room hold one; the home page, its open-rooms list and the live counters use plain HTTPS reads, so browsing costs nothing. `window.ARENA_CAPACITY` in `firebase-config.js` (default 90) is the most players let into rooms at once. Anyone arriving after that goes to the waiting room: they keep their place in line by checking in every 5 seconds (no live connection), see their position, how many are playing and waiting and the total number of visitors, and walk in automatically, first come first served, when a seat opens. Players rejoining a room they were in get a few reserved places. Visitors are counted once per browser. Open `?preview=wait` to see the waiting room design with sample numbers.
 
 ## 3. Deploy to Vercel (free Hobby plan)
 

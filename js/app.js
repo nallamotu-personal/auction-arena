@@ -1,7 +1,7 @@
 import { getAuction, AUCTION_LIST, FRANCHISES, CAPTAINS } from './data/index.js';
 import { byId, teamById, nextBid, fmt, canBuy, squadCounts, buildQueue, buildValuations, needLabel, temperament, TEMPER_LABEL } from './engine.js';
 import { seasonPoints, rating, profile } from './model.js';
-import { createStore } from './store.js';
+import { createStore, getSite } from './store.js';
 import { CATS, STATS, FORMATS, makeCard, statValue, UNRANKED, autoLineup, catOf } from './war.js';
 import { ICC_DATE } from './data/icc.js';
 import { Room, DEFAULT_SETTINGS, watchLobby, normTeams } from './room.js';
@@ -198,6 +198,15 @@ function renderYears() {
 }
 
 // ================= HOME =================
+// ?preview=wait shows the waiting room with sample numbers (for checking the design; no server used).
+function previewWaiting() {
+  const fake = { uid: 'me', inLine: false, n: 0, capacity: () => Number(window.ARENA_CAPACITY) || 90,
+    async checkIn() {}, async leaveLine() {}, sweep() {},
+    async stats() { this.n++; return { online: this.capacity(), cap: this.capacity(), visits: 1284 + this.n, line: ['a', 'b', 'me', 'c', 'd'].slice(Math.min(2, Math.floor(this.n / 3))), stale: [] }; },
+    verdict(st) { const ahead = Math.max(0, st.line.indexOf('me')); return { free: 0, ahead, enter: false, position: ahead + 1 }; } };
+  renderWaiting(fake, { kind: 'create' });
+}
+
 async function renderHome() {
   app.screen = 'home'; stopWelcome();
   fx.setTint('#E2B04A');
@@ -210,6 +219,7 @@ async function renderHome() {
     <section class="hero">
       <button class="yearchip" id="chg" title="Change auction year">${esc(a.title)}<small>Change</small></button>
       <h1>Auction<span class="gavel-line">Arena</span></h1>
+      ${onlineReady() && !TABS_MODE ? '<div class="live-strip" id="liveStrip" aria-live="polite"><span class="ls-dot"></span><span><b id="lsOn">–</b> playing online</span><span><b id="lsWait">–</b> waiting</span><span><b id="lsVis">–</b> visitors so far</span></div>' : ''}
       <p class="lede">${a.upcoming
         ? `Bid on the official IPL 2027 list before the real thing in ${esc(city(a))}. Purses and retained squads are the ones teams carry in; nobody knows the prices yet.`
         : `Run the real ${esc(a.title)} with your friends. Every player, base price and purse is the one teams took to ${esc(city(a))}.`} Franchises nobody picks are run by AI that bids on squad needs, form and budget.</p>
@@ -249,22 +259,121 @@ async function renderHome() {
   $app.querySelector('[data-act=create]').onclick = () => withName(createRoomFlow);
   $app.querySelector('[data-act=join]').onclick = () => withName(() => joinFlow($app.querySelector('#code').value, $app.querySelector('#pw').value));
   $app.querySelector('[data-act=local]').onclick = () => withName(localFlow);
-  if (onlineReady()) {
+  const drawRooms = (rooms, err) => {
+    const el = document.getElementById('rooms'); if (!el) return;
+    if (!rooms) { el.innerHTML = `<div class="empty">Couldn’t reach the room server${err ? ': ' + esc(err.message) : ''}. Retrying…</div>`; return; }
+    el.innerHTML = rooms.length ? rooms.map((r) => `
+      <div class="room-row"><div><strong>${esc(r.name)}</strong><small>IPL ${esc(r.auction || '2026')} · ${r.players} online · ${r.timer}s clock · ${esc(r.length)}</small></div>
+      <button class="btn" data-join="${esc(r.code)}">Join</button></div>`).join('') : '<div class="empty">No open rooms right now. Create one and share the code.</div>';
+    el.querySelectorAll('[data-join]').forEach((b) => (b.onclick = () => withName(() => joinFlow(b.dataset.join, ''))));
+  };
+  app.lobbyUnsub?.(); app.lobbyUnsub = null;
+  if (onlineReady() && TABS_MODE) {
+    try { app.store = app.store || (await createStore('tabs')); app.lobbyUnsub = watchLobby(app.store, drawRooms); } catch (e) { drawRooms(null, e); }
+  } else if (onlineReady()) {
+    // Browsing the home page reads rooms and counters over plain HTTPS: no live connection, no slot used.
     try {
-      app.store = app.store?.kind === 'local' && !TABS_MODE ? null : app.store;
-      app.store = app.store || (await createStore(TABS_MODE ? 'tabs' : 'online'));
-      app.lobbyUnsub?.();
-      app.lobbyUnsub = watchLobby(app.store, (rooms) => {
-        const el = document.getElementById('rooms'); if (!el) return;
-        el.innerHTML = rooms.length ? rooms.map((r) => `
-          <div class="room-row"><div><strong>${esc(r.name)}</strong><small>IPL ${esc(r.auction || '2026')} · ${r.players} online · ${r.timer}s clock · ${esc(r.length)}</small></div>
-          <button class="btn" data-join="${esc(r.code)}">Join</button></div>`).join('') : '<div class="empty">No open rooms right now. Create one and share the code.</div>';
-        el.querySelectorAll('[data-join]').forEach((b) => (b.onclick = () => withName(() => joinFlow(b.dataset.join, ''))));
+      const site = await getSite();
+      site.countVisit();
+      app.lobbyUnsub = site.watchLobby(drawRooms);
+      const stopStats = watchStats(site, (st) => {
+        const on = document.getElementById('lsOn'); if (!on) return;
+        on.textContent = `${st.online} / ${st.cap}`; document.getElementById('lsWait').textContent = st.line.length;
+        document.getElementById('lsVis').textContent = st.visits.toLocaleString('en-IN');
+        document.getElementById('liveStrip').classList.toggle('full', st.online >= st.cap);
       });
-    } catch (e) {
-      const el = document.getElementById('rooms'); if (el) el.innerHTML = `<div class="empty">Couldn’t reach the room server: ${esc(e.message)}</div>`;
-    }
+      const stopLobby = app.lobbyUnsub; app.lobbyUnsub = () => { stopLobby(); stopStats(); };
+    } catch (e) { drawRooms(null, e); }
   }
+}
+
+// Polls the site counters while a screen is open; slower when the tab is hidden.
+function watchStats(site, cb, every = 10000) {
+  let stop = false, timer;
+  const run = async () => { try { const st = await site.stats(); if (!stop) cb(st); } catch {} if (!stop) timer = setTimeout(run, document.hidden ? every * 3 : every); };
+  run();
+  return () => { stop = true; clearTimeout(timer); };
+}
+
+// ---- Waiting room -------------------------------------------------------------------------------
+// Shown when every online place is taken. Waiting uses no live connection: the page checks in over
+// HTTPS every few seconds to hold its place in line, and walks in by itself when a place opens.
+function renderWaiting(site, intent) {
+  app.screen = 'wait'; app.lobbyUnsub?.(); app.lobbyUnsub = null;
+  fx.setTint('#E2B04A');
+  const cap = site.capacity();
+  const ticks = Array.from({ length: cap }, (_, i) => {
+    const a = (i / cap) * Math.PI * 2 - Math.PI / 2, r1 = 152, r2 = i % 5 ? 166 : 172;
+    return `<line x1="${(180 + r1 * Math.cos(a)).toFixed(1)}" y1="${(180 + r1 * Math.sin(a)).toFixed(1)}" x2="${(180 + r2 * Math.cos(a)).toFixed(1)}" y2="${(180 + r2 * Math.sin(a)).toFixed(1)}"/>`;
+  }).join('');
+  $app.innerHTML = `
+  <main class="wait">
+    <div class="wt-beams" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="wt-floor" aria-hidden="true"></div>
+    <section class="wt-core" aria-live="polite">
+      <div class="wt-dial">
+        <div class="wt-sweep" aria-hidden="true"></div>
+        <svg class="wt-ticks" viewBox="0 0 360 360" aria-hidden="true">${ticks}</svg>
+        <div class="wt-halo" aria-hidden="true"></div>
+        <div class="wt-center">
+          <span class="wt-k">Your place in line</span>
+          <b class="wt-pos" id="wtPos">…</b>
+          <span class="wt-sub" id="wtAhead">Checking the hall</span>
+        </div>
+      </div>
+      <h1 class="wt-title">The auction hall is full</h1>
+      <p class="wt-lede">Every online seat is taken right now, so nobody already bidding gets lag. Keep this tab open: you’ll walk straight in when a seat opens, in the order people arrived.</p>
+      <div class="wt-stats">
+        <div><b id="wtOn">–</b><span>Playing online</span></div>
+        <div><b id="wtWait">–</b><span>Waiting</span></div>
+        <div><b id="wtVis">–</b><span>Visitors so far</span></div>
+      </div>
+      <div class="wt-meter" aria-hidden="true"><i id="wtBar"></i></div>
+      <p class="wt-note" id="wtNote">Checking every 5 seconds.</p>
+      <div class="wt-actions">
+        <button class="btn ghost" id="wtSolo">Play solo instead</button>
+        <button class="btn ghost" id="wtLeave">Leave the line</button>
+      </div>
+    </section>
+  </main>`;
+  const tickEls = [...$app.querySelectorAll('.wt-ticks line')];
+  let alive = true, timer, lastPos = null;
+  const quit = async () => { alive = false; clearTimeout(timer); await site.leaveLine(); };
+  $app.querySelector('#wtLeave').onclick = async () => { await quit(); renderHome(); };
+  $app.querySelector('#wtSolo').onclick = async () => { await quit(); localFlow(); };
+  addEventListener('pagehide', () => { if (alive) site.leaveLine(); }, { once: true });
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  const loop = async () => {
+    if (!alive || app.screen !== 'wait') return;
+    try {
+      await site.checkIn();
+      const st = await site.stats();
+      if (st.stale.length) site.sweep(st.stale);
+      const v = site.verdict(st);
+      set('wtOn', `${st.online} / ${st.cap}`); set('wtWait', Math.max(st.line.length, 1)); set('wtVis', st.visits.toLocaleString('en-IN'));
+      tickEls.forEach((t, i) => t.classList.toggle('on', i < st.online));
+      const bar = document.getElementById('wtBar'); if (bar) bar.style.width = Math.min(100, (st.online / st.cap) * 100) + '%';
+      if (v.enter) {
+        set('wtPos', 'Now'); set('wtAhead', 'A seat just opened');
+        if (await connectLive()) {
+          alive = false; await site.leaveLine();
+          $app.querySelector('.wait')?.classList.add('in');
+          sfx.fanfare(); const r = $app.querySelector('.wt-dial')?.getBoundingClientRect();
+          if (r) fx.sparks(r.left + r.width / 2, r.top + r.height / 2, '#F6D88A', 80);
+          setTimeout(() => runIntent(intent).catch((e) => { toast(e.message); renderHome(); }), REDUCED ? 200 : 1100);
+          return;
+        }
+      }
+      const pos = v.position;
+      const el = document.getElementById('wtPos');
+      if (el) { el.textContent = '#' + pos; if (lastPos != null && pos < lastPos) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); } }
+      lastPos = pos;
+      set('wtAhead', v.ahead ? `${v.ahead} ${v.ahead === 1 ? 'person' : 'people'} ahead of you` : 'You’re next in line');
+      set('wtNote', st.online >= st.cap ? 'All seats taken. Checking every 5 seconds.' : `${st.cap - st.online} seat${st.cap - st.online === 1 ? '' : 's'} free, going to people ahead of you first.`);
+    } catch (e) { set('wtNote', 'Lost touch with the server. Trying again…'); }
+    timer = setTimeout(loop, 5000);
+  };
+  loop();
 }
 
 function withName(fn) {
@@ -274,20 +383,49 @@ function withName(fn) {
   localStorage.setItem('arena-name', v);
   fn();
 }
-async function ensureOnline() {
+// Getting a live connection. If the site is at capacity (or people are already waiting ahead of us),
+// the player goes to the waiting room instead and is let in automatically when a place opens.
+async function ensureOnline(intent) {
   if (!onlineReady()) { toast('Online rooms need Firebase. Use “Solo or same screen” for now.'); return null; }
-  if (!app.store || (app.store.kind === 'local' && !TABS_MODE)) app.store = await createStore(TABS_MODE ? 'tabs' : 'online');
+  if (TABS_MODE) { app.store = app.store?.kind === 'local' ? app.store : await createStore('tabs'); return app.store; }
+  if (app.store?.kind === 'firebase' && !app.store.paused && !app.store.full) return app.store;
+  let site;
+  try { site = await getSite(); } catch (e) { toast('Couldn’t reach the room server: ' + e.message); return null; }
+  try {
+    const st = await site.stats();
+    if (!site.verdict(st).enter) { renderWaiting(site, intent); return null; }
+  } catch {}
+  const ok = await connectLive();
+  if (!ok) { renderWaiting(site, intent); return null; }
+  site.leaveLine();
   return app.store;
 }
+async function connectLive() {
+  try {
+    if (app.store?.kind === 'firebase') return await app.store.resume();
+    app.store = await createStore('online');
+    return true;
+  } catch (e) {
+    if (e.full) { app.store = e.store; return false; }
+    toast('Couldn’t reach the room server: ' + e.message); return false;
+  }
+}
+
 async function createRoomFlow() {
-  const store = await ensureOnline(); if (!store) return;
   const pw = $app.querySelector('#pw')?.value || '';
+  const store = await ensureOnline({ kind: 'create', pw }); if (!store) return;
   const room = await Room.create(store, { roomName: myName() + '’s auction', playerName: myName(), password: pw, auction: app.year, settings: { ...DEFAULT_SETTINGS, public: !pw } });
+  enterRoom(room);
+}
+async function runIntent(intent) {
+  if (intent?.kind === 'join') return joinFlow(intent.code, intent.pw);
+  const store = app.store;
+  const room = await Room.create(store, { roomName: myName() + '’s auction', playerName: myName(), password: intent?.pw || '', auction: app.year, settings: { ...DEFAULT_SETTINGS, public: !intent?.pw } });
   enterRoom(room);
 }
 async function joinFlow(code, pw) {
   if (!code || code.trim().length < 4) { toast('Enter the 6-letter room code.'); return; }
-  const store = await ensureOnline(); if (!store) return;
+  const store = await ensureOnline({ kind: 'join', code, pw }); if (!store) return;
   try { enterRoom(await Room.join(store, code, myName(), pw)); }
   catch (e) { toast(e.message); }
 }
@@ -299,13 +437,14 @@ async function localFlow() {
 }
 function enterRoom(room) {
   app.lobbyUnsub?.();
+  if (room.s.kind === 'firebase') localStorage.setItem('arena-in-room', room.code);
   app.room = room; app.lastLot = null;
   history.replaceState(null, '', '?' + (TABS_MODE ? 'tabs=1&' : '') + (room.s.kind === 'local' && !room.s.shared ? '' : 'room=' + room.code));
   app.unsub?.();
   app.screen = 'joining';
   app.unsub = room.subscribe((key, v) => route(key, v));
 }
-function leaveRoom() { app.room?.leave(); app.room = null; app.unsub?.(); closeDrawer(); history.replaceState(null, '', location.pathname + (TABS_MODE ? '?tabs=1' : '')); renderHome(); }
+function leaveRoom() { app.room?.leave(); app.room = null; localStorage.removeItem('arena-in-room'); if (app.store?.kind === 'firebase') setTimeout(() => app.store?.pause?.(), 400); app.unsub?.(); closeDrawer(); history.replaceState(null, '', location.pathname + (TABS_MODE ? '?tabs=1' : '')); renderHome(); }
 
 function route(key, v) {
   const st = v.meta?.status;
@@ -1011,5 +1150,5 @@ function warOver(w) {
   $app.querySelector('#wres').onclick = () => { if (isHost) r.warClose(); else { app.screen = 'results'; renderResults(); } };
 }
 
-if (params.get('room')) renderHome(); else renderWelcome();
+if (params.get('preview') === 'wait') previewWaiting(); else if (params.get('room')) renderHome(); else renderWelcome();
 window.__arena = app; // handy for debugging in the console
