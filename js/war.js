@@ -1,6 +1,7 @@
 // Squad Wars: a top-trumps card battle played with the squads each franchise built in the auction.
 // Rounds go batting → all-rounders → bowling. Everyone lays one card face down, the round's chooser
 // picks the stat to fight on after seeing their own card, then all cards flip and the best number wins.
+import { steadyInterval } from './timer.js';
 import { careerPoints, rating } from './model.js';
 import { ICC } from './data/icc.js';
 import { normTeams } from './room.js';
@@ -148,8 +149,8 @@ export function aiPlayCard(remaining, cardsByName, chooser, roundsLeftInCat) {
 // ---------- The host runs the war: deals rounds, plays the AI seats, judges and scores ----------
 export class WarHost {
   constructor(room) { this.room = room; this.s = room.s; this.base = room.base + '/war'; this.timer = null; }
-  start() { if (!this.timer) this.timer = setInterval(() => this.tick(), 300); }
-  stop() { clearInterval(this.timer); this.timer = null; }
+  start() { if (!this.timer) this.timer = steadyInterval(() => { if (!this.room.isHost) return this.stop(); try { this.tick(); } catch (e) { console.error('war tick', e); } }, 300); }
+  stop() { this.timer?.(); this.timer = null; }
   get w() { return this.room.view.war; }
   cardsFor(team) {
     const teams = normTeams(JSON.parse(JSON.stringify(this.room.view.teams || {})));

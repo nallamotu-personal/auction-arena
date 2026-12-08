@@ -2,9 +2,12 @@
 // it validates every bid, runs the clock, the AI franchises and RTM; everyone else just raises paddles.
 import { getAuction } from './data/index.js';
 import { WarHost, FORMATS } from './war.js';
+import { steadyInterval } from './timer.js';
 import { byId, nextBid, canBuy, initialTeams, buildQueue, buildValuations, aiDecide, anyAiInterest, acceleratedQueue, teamsDone, rng, rtmEligible, aiRtmMatch, aiRtmRaise } from './engine.js';
 
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+
 export const makeCode = () => Array.from({ length: 6 }, () => ALPHA[Math.floor(Math.random() * ALPHA.length)]).join('');
 export async function sha(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('arena:' + text));
@@ -53,6 +56,14 @@ export class Room {
     const existing = await this.s.get(p);
     await this.s.set(p, { name: (name || 'Player').slice(0, 18), joined: existing?.joined || this.s.now(), online: true });
     this.s.onDisconnect(p + '/online', false);
+    // After a network blip the server has already marked us offline (and the old disconnect hook is
+    // spent), so on every reconnect we say we're back and re-arm the hook. Without this a player whose
+    // Wi-Fi hiccupped stayed "offline" for good: AI took over their team and the host could be replaced.
+    this.offConnected = this.s.onConnected?.(() => {
+      if (this.left) return;
+      this.s.update(p, { online: true }).catch(() => {});
+      this.s.onDisconnect(p + '/online', false);
+    });
     this._watch();
   }
 
@@ -71,11 +82,25 @@ export class Room {
   }
   _changed(key) {
     if (key === 'meta' && this.view.meta && this.view.meta.hostUid === this.s.uid && !this.isHost) this._becomeHost();
+    // Someone else took the gavel (we were away too long): stop running the auction so there is only
+    // ever one auctioneer. Two hosts at once is what froze rooms and swallowed bids.
+    if (key === 'meta' && this.view.meta && this.isHost && this.view.meta.hostUid !== this.s.uid) this._stepDown();
     if ((key === 'war' || key === 'meta') && this.isHost && this.view.war) { this.warHost ||= new WarHost(this); this.warHost.start(); }
     for (const l of this.listeners) l(key, this.view);
   }
   subscribe(fn) { this.listeners.add(fn); fn('all', this.view); return () => this.listeners.delete(fn); }
-  leave() { this.warHost?.stop(); this.unsubs.forEach((u) => u()); clearInterval(this.watchdog); clearInterval(this.hostTimer); clearInterval(this.lobbyBeat); this.s.set(this.base + '/players/' + this.s.uid + '/online', false); }
+  leave() {
+    this.left = true; this._stepDown(); this.offConnected?.();
+    this.unsubs.forEach((u) => u()); clearInterval(this.watchdog);
+    this.s.set(this.base + '/players/' + this.s.uid + '/online', false);
+  }
+  _stepDown() {
+    this.isHost = false;
+    this.stopTick?.(); this.stopTick = null; this.stopBeat?.(); this.stopBeat = null;
+    this.offActions?.(); this.offActions = null;
+    this.warHost?.stop(); this.warHost = null;
+    this.state = null;
+  }
 
   // ---------- seats ----------
   myTeams() { return Object.entries(this.view.claims).filter(([, u]) => u === this.s.uid).map(([t]) => t).filter((t) => this.A.teams.some((x) => x.id === t)); }
@@ -192,9 +217,9 @@ export class Room {
         if (lot && (lot.status === 'sold' || lot.status === 'unsold')) lot.resolvedAt = this.s.now();
       }
     }
-    this.unsubs.push(this.s.onChild(this.base + '/actions', (k, a) => this._onAction(k, a)));
-    this.hostTimer = setInterval(() => this._tick(), 80);
-    this.lobbyBeat = setInterval(() => this.s.set(this.base + '/beat', this.s.now()), 2000);
+    this.offActions = this.s.onChild(this.base + '/actions', (k, a) => this._onAction(k, a));
+    this.stopTick = steadyInterval(() => { try { this._tick(); } catch (e) { console.error('host tick', e); } }, 80);
+    this.stopBeat = steadyInterval(() => this.isHost && this.s.set(this.base + '/beat', this.s.now()).catch(() => {}), 2000);
     this.s.set(this.base + '/beat', this.s.now());
   }
 
@@ -251,7 +276,11 @@ export class Room {
   }
 
   _onAction(key, a) {
+    if (!this.isHost) return;
     this.s.remove(this.base + '/actions/' + key);
+    try { this._handleAction(a); } catch (e) { console.error('action', e); }
+  }
+  _handleAction(a) {
     const st = this.state; if (!st || !st.lot) return;
     const lot = st.lot; const A = this.A;
     if (a.type === 'pause' || a.type === 'resume') return this._pauseAction(a);

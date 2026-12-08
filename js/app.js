@@ -217,7 +217,7 @@ async function renderHome() {
   $app.innerHTML = `
   <main class="home">
     <section class="hero">
-      <button class="yearchip" id="chg" title="Change auction year">${esc(a.title)}<small>Change</small></button>
+      <button class="yearchip glow" id="chg" title="Change the auction year, mega or mini"><span class="yc-type">${a.type === 'mega' ? 'Mega' : 'Mini'}</span>${esc(a.title)}<small>Change year or auction</small></button>
       <h1>Auction<span class="gavel-line">Arena</span></h1>
       ${onlineReady() && !TABS_MODE ? '<div class="live-strip" id="liveStrip" aria-live="polite"><span class="ls-dot"></span><span><b id="lsOn">–</b> playing online</span><span><b id="lsWait">–</b> waiting</span><span><b id="lsVis">–</b> visitors so far</span></div>' : ''}
       <p class="lede">${a.upcoming
@@ -233,7 +233,7 @@ async function renderHome() {
     <section class="panel" aria-label="Play">
       <h2>Take your seat</h2>
       <div class="field"><label for="nm">Your name</label><input id="nm" class="input" maxlength="18" placeholder="e.g. Dheeraj" value="${esc(myName())}" autocomplete="nickname"></div>
-      <button class="btn ghost listbtn" id="plist">See the ${a.pool.length} players in the auction</button>
+      <button class="btn listbtn glow" id="plist"><span>See the ${a.pool.length} players in the auction</span><small>Ranked by lifetime T20 record</small></button>
       <h3>Play online</h3>
       <div class="modes">
         <button class="mode" data-act="create"><strong>Create a room</strong><span>Get a code, invite friends, pick teams</span><i>New</i></button>
@@ -446,12 +446,24 @@ function enterRoom(room) {
 }
 function leaveRoom() { app.room?.leave(); app.room = null; localStorage.removeItem('arena-in-room'); if (app.store?.kind === 'firebase') setTimeout(() => app.store?.pause?.(), 400); app.unsub?.(); closeDrawer(); history.replaceState(null, '', location.pathname + (TABS_MODE ? '?tabs=1' : '')); renderHome(); }
 
+// Keeps the phone screen on during the auction and card battle, so the host's device doesn't
+// sleep in the middle of a bidding war.
+let wakeLock = null, wantAwake = false;
+async function keepAwake(on) {
+  wantAwake = on;
+  try {
+    if (on && !wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => (wakeLock = null)); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wantAwake) keepAwake(true); });
+
 function route(key, v) {
   const st = v.meta?.status;
   if (!st) return;
   if (v.meta.auction && v.meta.auction !== app.year) { app.year = v.meta.auction; localStorage.setItem('arena-year', app.year); }
   const want = st === 'lobby' ? 'lobby' : st === 'auction' ? 'auction' : v.war ? 'war' : 'results';
-  if (want !== app.screen) { app.screen = want; app.warKey2 = null; ({ lobby: renderLobby, auction: renderFloor, results: renderResults, war: renderWar })[want](); return; }
+  if (want !== app.screen) { app.screen = want; app.warKey2 = null; scrollTo(0, 0); keepAwake(want === 'auction' || want === 'war'); ({ lobby: renderLobby, auction: renderFloor, results: renderResults, war: renderWar })[want](); return; }
   if (want === 'lobby') renderLobby();
   else if (want === 'auction') updateFloor(key);
   else if (want === 'results' && key === 'teams') renderResults();
@@ -474,6 +486,7 @@ function renderLobby() {
   $app.innerHTML = `
   <main class="lobby">
     <aside class="panel code-card">
+      <button class="btn ghost howto-btn" id="howtoL">New here? How to play</button>
       ${local ? `<h2>This device</h2><p class="note">Pick one team to play solo, or several so friends can share the screen. Each team gets its own bid button and hotkey.</p>`
         : `<h2>${esc(m.name)}</h2><div class="note">Room code</div><div class="code">${esc(r.code)}</div>
       <div class="row"><button class="btn" id="copy">Copy invite link</button>
@@ -514,6 +527,8 @@ function renderLobby() {
     </section>
   </main>`;
   if (focus) $app.querySelector(`[data-team="${focus}"]`)?.focus();
+  $app.querySelector('#howtoL').onclick = () => openGuide();
+  if (!localStorage.getItem('arena-guide-seen') && !navigator.webdriver && !document.getElementById('guide')) openGuide();
   $app.querySelectorAll('.seat').forEach((b) => (b.onclick = async () => {
     const t = b.dataset.team; sfx.paddle(true);
     try { if (v.claims[t] === r.s.uid) await r.releaseTeam(t); else await r.claimTeam(t); } catch (e) { toast(e.message); }
@@ -541,6 +556,7 @@ function renderFloor() {
       <div class="brand">Auction Arena<small>${esc(a.title)} · ${esc(a.venue)}</small></div>
       <div class="row">
         <span class="chip" id="prog"></span><span class="chip" id="round"></span>
+        <button class="icon-btn" id="howto">How to play</button>
         ${app.room.canPause() ? '<button class="icon-btn" id="pause" aria-pressed="false">Pause</button>' : ''}
         <button class="icon-btn" id="squads">Squads</button>
         <button class="icon-btn" id="mute" aria-pressed="${sfx.isMuted()}">${sfx.isMuted() ? 'Sound off' : 'Sound on'}</button>
@@ -556,7 +572,10 @@ function renderFloor() {
       <div class="bidzone">
         <div class="callout" id="callout"></div>
         <div class="tactic" id="tactic" aria-live="polite"></div>
-        <div class="bid-amt base" id="amt">—</div>
+        <div class="amt-row">
+          <div class="clock" id="clock" role="timer" aria-label="Time left"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="clock-bg" cx="50" cy="50" r="44"/><circle class="clock-arc" id="clockArc" cx="50" cy="50" r="44" pathLength="100"/></svg><b id="secs">–</b><small>sec</small></div>
+          <div class="bid-amt base" id="amt">—</div>
+        </div>
         <div class="bid-sub" id="sub"></div>
         <div class="fuse" id="fuse"><i></i></div>
         <div class="real-note" id="real"></div>
@@ -573,6 +592,7 @@ function renderFloor() {
     <footer class="dock"><div class="dock-inner" id="dock"></div></footer>
   </main>`;
   $app.querySelector('#squads').onclick = () => openDrawer();
+  $app.querySelector('#howto').onclick = () => openGuide();
   const pz = $app.querySelector('#pause'); if (pz) pz.onclick = () => app.room.togglePause();
   $app.querySelector('#resume').onclick = () => app.room.togglePause();
   $app.querySelector('#mute').onclick = (e) => { const m = sfx.toggleMute(); e.target.textContent = m ? 'Sound off' : 'Sound on'; e.target.setAttribute('aria-pressed', m); };
@@ -644,6 +664,25 @@ function formLine(p, a) {
   return `IPL ${a.formSeason}: ${parts.join(' · ') || s.m + ' matches'}`;
 }
 
+// Clear, labelled numbers for the player under the hammer: lifetime IPL + T20I record up to this
+// auction, chosen by role, so everyone can judge him at a glance.
+function lotStats(p, a, r) {
+  const c = makeCard({ ...p, rating: r }, a);
+  const f = (k) => (c.est?.[k] ? '≈' : '');
+  const tiles = {
+    m: ['Matches', c.m.toLocaleString('en-IN')],
+    runs: ['Runs', c.runs.toLocaleString('en-IN')],
+    sr: ['Strike rate', f('sr') + c.sr.toFixed(1)],
+    avg: ['Bat average', f('avg') + c.avg.toFixed(1)],
+    wkts: ['Wickets', c.wkts.toLocaleString('en-IN')],
+    econ: ['Economy', f('econ') + c.econ.toFixed(2)],
+    bowlAvg: ['Bowl average', f('bowlAvg') + c.bowlAvg.toFixed(1)],
+  };
+  const keys = p.role === 'AR' ? ['m', 'runs', 'sr', 'wkts', 'econ'] : p.role === 'PACE' || p.role === 'SPIN' ? ['m', 'wkts', 'econ', 'bowlAvg', 'runs'] : ['m', 'runs', 'sr', 'avg', 'wkts'];
+  return `<div class="lot-stats" aria-label="Lifetime IPL and T20I record">${keys.map((k) => `<div><b>${tiles[k][1]}</b><span>${tiles[k][0]}</span></div>`).join('')}</div>
+    <div class="lot-stats-note">Lifetime IPL + T20I up to ${a.scoreSeason}${Object.keys(c.est || {}).length ? ' · ≈ estimate' : ''}</div>`;
+}
+
 function renderLot() {
   const lot = app.room.view.lot;
   const stage = document.getElementById('stage');
@@ -665,6 +704,7 @@ function renderLot() {
       <div class="pname">${esc(p.name)}</div>
       <div class="meta"><span class="chip">${esc(p.country)}</span><span class="chip">${ROLE_LABEL[p.role]}</span>${p.age ? `<span class="chip">Age ${p.age}</span>` : ''}
       <span class="chip">${p.capped ? 'Capped' : 'Uncapped'}</span><span class="chip">Base <b>${fmt(p.base)}</b></span>${p.prevTeam && a.rtmEnabled ? `<span class="chip rtmchip">RTM: ${T(p.prevTeam).short}</span>` : ''}</div>
+      ${lotStats(p, a, r)}
       <div class="form"><span class="rating" style="--r:${r}" title="Profile rating: recent form, lifetime T20 record and past price"><b>${r}</b></span><span>${esc(formLine(p, a))}${pr.career ? '<br><small>Career ' + esc(careerLine(pr.career)) + '</small>' : ''}${pr.ped ? '<br><small>Previous IPL price ' + fmt(pr.ped) + '</small>' : ''}</span></div>`;
     document.getElementById('setname').textContent = (lot.round === 'accelerated' ? 'Accelerated round · ' : '') + p.setName;
     document.getElementById('lotno').textContent = 'Auction list no. ' + p.sr;
@@ -752,11 +792,26 @@ function renderLot() {
   app.lastLot = { pid: lot.pid, n: lot.n, status: lot.status, stage: lot.rtm?.stage, paused: !!lot.paused };
 }
 
+function paintClock(left, total, hot, label) {
+  const secs = document.getElementById('secs'); const arc = document.getElementById('clockArc'); const clock = document.getElementById('clock');
+  const frac = total > 0 ? Math.max(0, Math.min(1, left / total)) : 0;
+  const txt = label ?? String(Math.max(0, Math.ceil(left / 1000)));
+  if (secs && secs.textContent !== txt) secs.textContent = txt;
+  if (arc) arc.style.strokeDashoffset = String(100 - frac * 100);
+  if (clock) clock.classList.toggle('hot', !!hot);
+  const dc = document.getElementById('dockClock');
+  if (dc) { if (dc.firstChild?.textContent !== txt) dc.innerHTML = `<b>${txt}</b><small>${label ? '' : 'sec'}</small>`; dc.classList.toggle('hot', !!hot); dc.style.setProperty('--f', frac); }
+}
+
 function clockLoop() {
   app.raf = requestAnimationFrame(clockLoop);
   if (app.screen !== 'auction') return;
   const lot = app.room?.view.lot; const fuse = document.getElementById('fuse'); if (!lot || !fuse) return;
   const now = app.room.s.now();
+  if (lot.paused) paintClock(lot.paused.left, lot.dur || RTM_WINDOW, false, '❚❚');
+  else if (lot.status === 'rtm') paintClock(lot.rtm.endsAt - now, RTM_WINDOW, lot.rtm.endsAt - now < 3000);
+  else if (lot.status !== 'open') paintClock(0, 1, false, lot.status === 'sold' ? '✓' : '–');
+  else paintClock(lot.endsAt - now, lot.dur || app.room.view.meta.settings.timer * 1000, lot.endsAt - now < 3000);
   if (lot.paused) { const t = lot.dur || RTM_WINDOW; fuse.firstElementChild.style.transform = `scaleX(${Math.max(0, Math.min(1, lot.paused.left / t))})`; return; }
   if (lot.status === 'rtm') {
     const left = lot.rtm.endsAt - now;
@@ -782,9 +837,10 @@ function renderDock() {
   const dock = document.getElementById('dock'); if (!dock || !teams) return;
   const a = A();
   const mine = r.myTeams();
-  if (!mine.length) { dock.innerHTML = '<div class="spectator">You’re watching. Every franchise is bidding on its own.</div>'; return; }
+  const clock = '<div class="dock-clock" id="dockClock" role="timer" aria-label="Time left"></div>';
+  if (!mine.length) { dock.innerHTML = clock + '<div class="spectator">You’re watching. Every franchise is bidding on its own.</div>'; return; }
   const p = lot && P(lot.pid);
-  dock.innerHTML = mine.map((id, i) => {
+  dock.innerHTML = clock + mine.map((id, i) => {
     const t = T(id); const ts = teams[id]; const c = squadCounts(ts.squad);
     const stats = `<span class="stats"><b>${fmt(ts.purse)}</b> left<br>${a.squadMax - c.n} slots · ${a.overseasMax - c.os} overseas · ${c.n} in squad${a.rtmEnabled ? ' · ' + (ts.rtm || 0) + ' RTM' : ''}</span>`;
     // Right to Match decisions
@@ -833,7 +889,10 @@ function doBid(team) {
   const btn = document.querySelector(`[data-bid="${team}"]`);
   if (!btn || btn.disabled) return;
   btn.disabled = true; sfx.unlock();
-  app.room.bid(team);
+  btn.classList.add('sent');
+  app.room.bid(team).catch(() => toast('That bid didn’t reach the auctioneer. Try again.'));
+  // If someone else's bid landed first, ours is refused; give the button back instead of leaving it greyed out.
+  clearTimeout(app.bidRetry); app.bidRetry = setTimeout(() => { if (app.screen === 'auction') renderDock(); }, 1400);
 }
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeDrawer();
@@ -880,6 +939,36 @@ function warRoom(teamId, ts, a) {
   return `<div class="warroom"><h4>AI war room</h4><p class="note">Owner temperament: <b>${TEMPER_LABEL(temperament(teamId))}</b>. Needs ranked from the squad audit, with the money set aside for each. The AI also reads the rest of the auction list before every bid. Target names stay private.</p><ul>${w.needs.map((n) =>
     `<li class="${covered(n) ? 'done' : ''}"><span class="pri ${n.priority}">${n.priority === 'must' ? 'Must-have' : n.priority === 'should' ? 'Should-have' : 'Nice-to-have'}</span><span>${esc(needLabel(n))}</span><span>${covered(n) ? 'Covered' : 'Up to ' + fmt(n.budget)}</span></li>`).join('')}</ul></div>`;
 }
+// ---- First-time guide -----------------------------------------------------------------------------
+const GUIDE = [
+  ['Pick your team', 'Tap a team card in the lobby. Your name appears on it. Every team nobody picks is run by an AI franchise that bids on its own plan.'],
+  ['The host starts', 'The host chooses the year, the clock per bid, who can pause and how long the auction runs, then presses Start the auction.'],
+  ['Bid or pass', 'Press the gold Bid button (or Space / Enter) to raise. Press Pass (or P) to sit this player out. Every new bid restarts the clock.'],
+  ['Watch the clock', 'The ring under the player’s stats counts down the seconds, and the same clock sits next to your Bid button. When it reaches zero, the highest bid wins.'],
+  ['Mind your money', 'Your purse, empty slots and overseas places are shown beside your Bid button. Tap any team on the board to see its squad and the AI’s plans.'],
+  ['After the hammer', 'The verdict ranks every squad on player performance. Then scroll down on the results page to start Squad Wars, the card battle with the players you bought.'],
+];
+function openGuide() {
+  document.getElementById('guide')?.remove();
+  const el = document.createElement('div');
+  el.id = 'guide'; el.className = 'guide'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'guideTitle');
+  el.innerHTML = `<div class="guide-card">
+    <div class="guide-shine" aria-hidden="true"></div>
+    <h2 id="guideTitle">How to play</h2>
+    <p class="guide-lede">Six things to know before the first paddle goes up.</p>
+    <ol class="guide-steps">${GUIDE.map(([h, t], i) => `<li style="--i:${i}"><span class="gs-n">${i + 1}</span><div><b>${h}</b><p>${t}</p></div></li>`).join('')}</ol>
+    <div class="guide-keys"><span><kbd>Space</kbd> Bid</span><span><kbd>P</kbd> Pass</span><span><kbd>1</kbd>–<kbd>9</kbd> Bid for team 1–9 on a shared screen</span></div>
+    <button class="btn primary" id="guideOk">Got it, let’s play</button>
+  </div>`;
+  document.body.appendChild(el);
+  const close = () => { localStorage.setItem('arena-guide-seen', '1'); el.classList.add('out'); setTimeout(() => el.remove(), 250); removeEventListener('keydown', esc2); };
+  const esc2 = (e) => { if (e.key === 'Escape') close(); };
+  addEventListener('keydown', esc2);
+  el.onclick = (e) => { if (e.target === el) close(); };
+  el.querySelector('#guideOk').onclick = close;
+  el.querySelector('#guideOk').focus({ preventScroll: true }); el.querySelector('.guide-card').scrollTop = 0;
+}
+
 function closeDrawer() { document.getElementById('drawer')?.remove(); app.drawerTeam = null; }
 
 // ================= PLAYER LIST (categorised like the official list, ranked by lifetime T20 profile) =================
@@ -952,12 +1041,20 @@ function renderResults() {
       <tr class="xi-row" id="xi-${t.id}" hidden><td colspan="6"><div class="xi">${rw.xi.map((pl) => `<div class="${pl.bought ? 'bought' : ''}"><b><span>${esc(pl.name)}</span><span>${pl.pts}</span></b><small>${esc(pl.line)}${pl.bought ? ' · bought for ' + fmt(pl.price) : ' · retained'}</small></div>`).join('')}${rw.impact ? `<div><b><span>Impact: ${esc(rw.impact.name)}</span><span>${rw.impact.pts}</span></b><small>${esc(rw.impact.line)}</small></div>` : ''}</div></td></tr>`; }).join('')}
     </tbody></table>
     <p class="note">Season figures come from published IPL leaderboards; career figures from all-time IPL lists and T20I records. Players outside all of them count as minor contributors. Tap a team to see its best XI.</p>
-    <section class="war-cta"><div><h2>Squad Wars</h2><p>Turn every squad into a deck of premium player cards and battle the room: batting, then all-rounders, then bowling. Pick your cards, choose the stat, and the best number takes the round. Two to ten players; empty seats are played by AI.</p></div><button class="btn primary" id="war">Start a card battle</button></section>
+    <section class="war-cta" id="warCta">
+      <div class="wc-fan" aria-hidden="true">${['elite', 'gold', 'silver'].map((t, i) => `<div class="wc-card wc-${t}" style="--k:${[0, -1, 1][i]};z-index:${[3, 1, 2][i]}"><i class="wc-foil"></i><b>${['94', '82', '71'][i]}</b><span>${['ELITE', 'GOLD', 'SILVER'][i]}</span><em></em><em></em><em></em></div>`).join('')}</div>
+      <div class="wc-copy"><span class="wc-kicker">After the auction</span><h2>Squad Wars</h2><p>Every player you bought becomes a premium card. Battle the room: batting, then all-rounders, then bowling. Lay a card, choose the stat, and the best number takes the round. Two to ten players; AI plays the empty seats.</p>
+      <button class="btn primary wc-go" id="war">Start a card battle</button></div>
+    </section>
+    <button class="war-hint" id="warHint" aria-label="Scroll down to Squad Wars"><span>Squad Wars card battle is waiting below</span><b>Scroll down for cards</b><i aria-hidden="true">↓</i></button>
     <div class="row" style="margin-top:24px"><button class="btn" id="again">Play again</button><button class="btn" id="home">Home</button></div>
   </main>`;
   $app.querySelectorAll('tr[data-t]').forEach((tr) => (tr.onclick = tr.onkeydown = (e) => { if (e.type === 'keydown' && e.key !== 'Enter') return; const x = document.getElementById('xi-' + tr.dataset.t); x.hidden = !x.hidden; }));
   $app.querySelector('#home').onclick = leaveRoom;
   $app.querySelector('#war').onclick = () => { sfx.unlock(); sfx.whoosh(); app.room.createWar(); };
+  const hint = $app.querySelector('#warHint'), cta = $app.querySelector('#warCta');
+  hint.onclick = () => cta.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'center' });
+  if ('IntersectionObserver' in window) new IntersectionObserver(([e]) => hint.classList.toggle('gone', e.isIntersecting), { threshold: 0.35 }).observe(cta);
   $app.querySelector('#again').onclick = async () => {
     const r = app.room;
     if (r.isHost) { await r.s.remove(r.base + '/war'); await r.s.update(r.base + '/meta', { status: 'lobby', seed: Math.floor(Math.random() * 1e9) }); await r.s.remove(r.base + '/live'); }

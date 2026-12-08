@@ -71,6 +71,7 @@ export class LocalStore {
     return () => this.subs.delete(fire);
   }
   onDisconnect(path, val) { this.disc.push([path, val]); }
+  onConnected() { return () => {}; }
 }
 
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
@@ -204,6 +205,8 @@ export class FirebaseStore {
   on(path, cb) { return this.m.onValue(this.r(path), (s) => cb(s.val())); }
   onChild(path, cb) { return this.m.onChildAdded(this.r(path), (s) => cb(s.key, s.val())); }
   onDisconnect(path, val) { const d = this.m.onDisconnect(this.r(path)); return val == null ? d.remove() : d.set(val); }
+  // Runs cb every time the live connection comes back (not on the first connect).
+  onConnected(cb) { let first = true; return this.m.onValue(this.r('.info/connected'), (s) => { if (!s.val()) return; if (first) { first = false; return; } cb(); }); }
 }
 
 export async function createStore(mode) {
